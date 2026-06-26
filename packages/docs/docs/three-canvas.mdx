@@ -48,6 +48,81 @@ const ThreeBasic: React.FC = () => {
 export default ThreeBasic;
 ```
 
+## Using WebGPU (`renderer="webgpu"`)
+
+<AvailableFrom v="4.0.484" />
+
+By default `<ThreeCanvas>` uses the classic `WebGLRenderer`. Pass `renderer="webgpu"` to use three.js's [`WebGPURenderer`](https://threejs.org/docs/#api/en/renderers/webgpu/WebGPURenderer) instead, which unlocks the node-material / [TSL](https://github.com/mrdoob/three.js/wiki/Three.js-Shading-Language) system and WebGPU compute.
+
+```tsx twoslash
+import {ThreeCanvas} from '@remotion/three';
+import {useVideoConfig} from 'remotion';
+
+const MyScene: React.FC = () => {
+  const {width, height} = useVideoConfig();
+  return (
+    <ThreeCanvas
+      renderer="webgpu"
+      width={width}
+      height={height}
+      camera={{fov: 60, position: [0, 0, 5]}}
+    >
+      <ambientLight intensity={0.5} />
+      <directionalLight position={[5, 5, 5]} intensity={2} />
+      <mesh>
+        <torusKnotGeometry args={[1, 0.35, 200, 32]} />
+        <meshStandardMaterial color="hotpink" />
+      </mesh>
+    </ThreeCanvas>
+  );
+};
+```
+
+### Using TSL node materials
+
+TSL node materials (e.g. `<meshStandardNodeMaterial>`) live in the `three/webgpu` entry, not base `three`, so React Three Fiber's catalogue cannot resolve them until you extend it. Do this once at module scope in the file that opts into WebGPU:
+
+```tsx twoslash
+import {extend} from '@react-three/fiber';
+import {mix, positionLocal, sin, uniform, vec3} from 'three/tsl';
+import * as THREE from 'three/webgpu';
+
+// Make <meshStandardNodeMaterial> and friends available to R3F.
+extend(THREE as unknown as Record<string, unknown>);
+
+// A TSL color graph driven by a uniform we update from useCurrentFrame().
+const phase = uniform(0);
+const colorNode = mix(
+  vec3(0.05, 0.35, 0.9),
+  vec3(1.0, 0.65, 0.1),
+  sin(positionLocal.y.mul(3).add(phase)).mul(0.5).add(0.5),
+);
+```
+
+`<ThreeCanvas>` does not do this for you, so that it never forces an eager `three/webgpu` import on WebGL-only consumers.
+
+### Rendering requirements
+
+WebGPU is **not available in Remotion's default headless shell**. To render WebGPU compositions you must opt into a real Chrome via `--chrome-mode=chrome-for-testing`, and render on a machine with a GPU:
+
+```sh
+npx remotion render MyComp out/video.mp4 --chrome-mode=chrome-for-testing
+```
+
+Verify WebGPU is reachable first with:
+
+```sh
+npx remotion gpu --chrome-mode=chrome-for-testing
+```
+
+In the Studio, use a WebGPU-capable browser (recent Chrome or Edge).
+
+### How rendering stays frame-deterministic
+
+Unlike WebGL, WebGPU submits draw work to a GPU queue that settles *after* the render call returns. `<ThreeCanvas>` handles this for you: when `renderer="webgpu"`, each captured frame runs `advance()` → waits for `device.queue.onSubmittedWorkDone()` → `advance()` again before the frame is captured, and pipelines are pre-compiled (`warmup`, on by default) so the first frame is not blank.
+
+For most scenes this is all you need. If your scene submits **its own** async GPU work (compute shaders, `getArrayBufferAsync()` readbacks), you must ensure that work has settled before the frame is composited — drive your per-frame sync from a `delayRender()`/`continueRender()` pair and call `advance(performance.now())` only once your GPU work is done, so there is a single authoritative composite per frame.
+
 ## `frameloop` behavior during rendering
 
 During rendering, `<ThreeCanvas>` overrides the `frameloop` prop to `'never'` regardless of what you pass. This means the Three.js scene will not re-render on its own — it is only re-rendered on demand via `advance()`.
